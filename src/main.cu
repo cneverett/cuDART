@@ -39,7 +39,7 @@ int main(int argc, char *argv[]) {
     std::string cudart_version = "version 1.0 - September 2026";
     char *input_char = nullptr, *save_char = nullptr, *camera_char = nullptr, *mem_char = nullptr;
     char *doppler_char = nullptr, *power_law_char = nullptr;
-    bool verbose = false, relativistic = false, append_mode = false, lookback = false, flexload = false, keep_edge = false;
+    bool verbose = false, relativistic = false, append_mode = false, lookback = false, flexload = false, keep_edge = false, optically_thick = false;
 
     // process command line arguments
     for (int i = 1; i < argc; i++) {
@@ -61,6 +61,8 @@ int main(int argc, char *argv[]) {
                 case 'k':
                     break;
                 case 'a':
+                    break;
+                case 't':
                     break;
                 default:
                     if ((i+1 >= argc) || (*argv[i+1] == '-')) {
@@ -107,6 +109,9 @@ int main(int argc, char *argv[]) {
                 case 'k':
                     keep_edge = true;
                     break;
+                case 't':
+                    optically_thick = true;
+                    break;
                 case 'h':
                 default:
                     std::cout << "cuDART " << cudart_version << std::endl;
@@ -122,6 +127,7 @@ int main(int argc, char *argv[]) {
                     std::cout << " -f           flexible load flag\n";
                     std::cout << " -a           summation append flag\n";
                     std::cout << " -r           relativisitic boosting flag\n";
+                    std::cout << " -t           optically thick flag\n";
                     std::cout << " -v           verbosity flag\n";
                     std::cout << " -h           this help message\n"; 
                     return 0; 
@@ -167,12 +173,21 @@ int main(int argc, char *argv[]) {
         CUDART_ERROR(err_msg);
     }
 
+    // check compatibility of optically thick usage
+    if (optically_thick && (relativistic || lookback || std::filesystem::is_directory(input_path))) {
+        std::stringstream err_msg;
+        err_msg << "### FATAL ERROR in main ###\n";
+        err_msg << "optically thick ray tracing does not support relativistic or lookback options and requires un-labelled data inputs\n";
+        CUDART_ERROR(err_msg);
+    }
+
     // package trace info 
     TraceArgs trace_args;
     // the following are user-defined values, set via command line arguments
     trace_args.relativistic = relativistic;
     trace_args.doppler_index = doppler_index;
     trace_args.lookback = lookback;
+    trace_args.optically_thick = optically_thick;
     // the following are dummy values, overwritten in lookback/no-lookback routines
     trace_args.t_obs = 0.0;
     trace_args.snapshot_dt = 1.0; 
@@ -342,7 +357,7 @@ int main(int argc, char *argv[]) {
             } else { // snapshot path is file, load as unlabelled data
                 const std::string snapshot_npy_str = input_str + "/snapshot" + zero_pad_str(m, num_zero_pad) + ".npy";
                 if (std::filesystem::exists(snapshot_npy_str)) {
-                    all_mb_info = load_unlabelled_meshblock(snapshot_npy_str, h_data_buffer, h_bytes, trace_args.relativistic, verbose, host_malloc);
+                    all_mb_info = load_unlabelled_meshblock(snapshot_npy_str, h_data_buffer, h_bytes, trace_args.relativistic, trace_args.optically_thick, verbose, host_malloc);
                 } else {
                     std::stringstream err_msg;
                     err_msg << "### FATAL ERROR in main ###\n";
@@ -561,7 +576,7 @@ int main(int argc, char *argv[]) {
         if (std::filesystem::is_directory(input_path)) {
             all_mb_info = load_labelled_meshblocks(input_str, h_all_data, h_bytes, trace_args.relativistic, verbose, host_malloc);
         } else {
-            all_mb_info = load_unlabelled_meshblock(input_str, h_all_data, h_bytes, trace_args.relativistic, verbose, host_malloc);
+            all_mb_info = load_unlabelled_meshblock(input_str, h_all_data, h_bytes, trace_args.relativistic, trace_args.optically_thick, verbose, host_malloc);
         }
         int num_meshblocks = all_mb_info.size();
 

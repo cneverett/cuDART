@@ -31,6 +31,8 @@ struct TraceArgs {
     int snapshot_index, num_snapshots, last_snapshot;
     // image buffer settings
     int camera_index;
+    // optically thick settings
+    bool optically_thick;
 };
 
 __host__ size_t calc_vram_limit(char *mem_char, float tolerance, size_t h_bytes) {

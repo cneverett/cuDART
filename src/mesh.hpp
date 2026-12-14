@@ -29,7 +29,18 @@ __global__ void render_from_mesh(Camera camera, float *img, Mesh **mesh, TraceAr
 
     // initialise ray
     vec3 pixel_origin = camera.calc_pixel_origin(i, j);
-    Ray pixel_ray(pixel_origin, camera.normal);
+    vec3 ray_normal = camera.normal;
+
+    // mirror camera origin and ray normal if optically thick 
+    // optically thick requires ray to propagate from domain to camera rather than outward from camera through domain
+    // this is equivalent to mirroring the pixel origin and ray normal (flip ray propagation direction)
+    // this only affects internal rendering, not "real" camera position and imaging
+    if (trace_args.optically_thick) {
+        pixel_origin = -pixel_origin;
+        ray_normal = -ray_normal;
+    }
+
+    Ray pixel_ray(pixel_origin, ray_normal);
 
     // determine pixel address in device buffer
     if (trace_args.lookback) { 

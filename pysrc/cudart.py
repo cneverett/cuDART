@@ -312,7 +312,7 @@ class Scene:
 
     def render(self, save_profile = False, verbose = False, check_make = True, force_make = False, 
                 max_mem = None, relativistic = False, doppler_index = None, power_law_index = None, append = False,
-                lookback = False, flexload = False, verbose_cpp = False, srun = False):
+                lookback = False, flexload = False, verbose_cpp = False, srun = False, optically_thick = False):
 
         """
             Given a constructed Scene, format a subprocess invokation of the main cpp executable with any 
@@ -324,6 +324,8 @@ class Scene:
                 Runs render using relativistic boosting (default False)
             lookback : bool
                 Runs render using finite speed of light implementation (default False)
+            optically_thick : bool 
+                Runs render using optically thick ray tracing (default False)
             flexload : bool
                 (WIP) Attempts to skip out-of-bounds snapshots in when running with lookback (default False)
             power_law_index : None
@@ -395,6 +397,11 @@ class Scene:
             # run using the flexload snapshot/camera skipping routine
             if flexload:
                 command = command + ["-f"]
+        # run with optically thick ray tracing
+        if optically_thick:
+            if relativistic or lookback or flexload or os.path.isdir(self.load_str):
+                raise Exception("Optically thick rendering currently incompatible with relativistic or lookback or labelled data")
+            command = command + ["-t"]
         # run using specific power-law for rest-frame emission
         if power_law_index is not None:
             command = command + ["-p", str(power_law_index)]

@@ -11,6 +11,7 @@
 struct MeshBlockInfo {
     int mb_size, mem_start, mb_index;
     bool beta_in_data;
+    bool emissivity_absorption_in_data;
     vec3 mb_dims, xl, xr;
     // flexload data
     vec3 mb_origin;
@@ -39,9 +40,10 @@ class MeshBlock {
         int mb_size, mem_start;
         vec3 xl, xr, dx, mb_dims;
         bool beta_in_data;
+        bool emissivity_absorption_in_data;
 };
 
-__host__ std::vector<MeshBlockInfo> load_unlabelled_meshblock(std::string input_str, float* &h_all_data, size_t &h_bytes, bool relativistic, bool verbose, bool host_malloc) {
+__host__ std::vector<MeshBlockInfo> load_unlabelled_meshblock(std::string input_str, float* &h_all_data, size_t &h_bytes, bool relativistic, bool optically_thick, bool verbose, bool host_malloc) {
     // load single homgenous meshblock info, allocate host memory and load data
 
     // start timer for load
@@ -58,12 +60,19 @@ __host__ std::vector<MeshBlockInfo> load_unlabelled_meshblock(std::string input_
     std::vector<unsigned long int> data_shape = npy_to_host(input_str, h_all_data, h_bytes, verbose, host_malloc);
     vec3 mb_dims((float)data_shape[0], (float)data_shape[1], (float)data_shape[2]); // extract first three indices for spatial dims
     int mb_size = data_shape[0] * data_shape[1] * data_shape[2]; // number of spatial cells (<= all cells)
-    bool beta_in_data = (data_shape.size() > 3); // if fourth axis, contains velocity data
+    bool beta_in_data = (relativistic) && (data_shape.size() > 3); // if fourth axis, contains velocity data
+    bool emissivity_absorption_in_data = (optically_thick) && (data_shape.size() == 4 && data_shape[3] == 2); // contains emissivity and absorption data
     // check dimensions
     if ((data_shape.size() == 3) && (relativistic)) {
         std::stringstream err_msg;
         err_msg << "### FATAL ERROR in meshblock.hpp ###\n";
         err_msg << "Relativistic flagged, but did not find velocity data in " << input_str << std::endl;
+        CUDART_ERROR(err_msg);
+    }  
+    if ((optically_thick) && (data_shape.size() != 4 || data_shape[3] != 2)) {
+        std::stringstream err_msg;
+        err_msg << "### FATAL ERROR in meshblock.hpp ###\n";
+        err_msg << "Optically thick flagged, but did not find absorptivity data in " << input_str << std::endl;
         CUDART_ERROR(err_msg);
     }  
     if (verbose) {
@@ -72,7 +81,8 @@ __host__ std::vector<MeshBlockInfo> load_unlabelled_meshblock(std::string input_
     }
 
     //assume equal spacing in x, y, z and centering at origin
-    float longest_side = static_cast<float>(*std::max_element(data_shape.begin(), data_shape.end()));
+    //float longest_side = static_cast<float>(*std::max_element(data_shape.begin(), data_shape.end())); // Is this incorrect for relativistic??
+    float longest_side = std::max({mb_dims[0], mb_dims[1], mb_dims[2]});
     vec3 mb_extent = mb_dims / longest_side;
     vec3 xl = -0.5 * mb_extent;
     vec3 xr = 0.5 * mb_extent;
@@ -84,6 +94,7 @@ __host__ std::vector<MeshBlockInfo> load_unlabelled_meshblock(std::string input_
     mb_info.xr = xr;
     mb_info.mb_dims = mb_dims;
     mb_info.beta_in_data = beta_in_data;
+    mb_info.emissivity_absorption_in_data = emissivity_absorption_in_data;
     mb_info.mem_start = 0;
     mb_info.mb_index = 0;
     // flexload data
@@ -196,6 +207,8 @@ __host__ std::vector<MeshBlockInfo> load_labelled_meshblocks(std::string input_s
 __device__ float MeshBlock::calc_trace(const Ray &r, TraceArgs trace_args) {
     // calculate the weighted path of a given ray through the MeshBlock
     float s_entry, s_exit, trace = 0;
+    // floats for optically thick calculation
+    float attenuation, tau, emissivity, absorptivity;
     bool hit = calc_mb_intercept(r, s_entry, s_exit);
     if (hit) { // valid intercept found
         // prep arrays for orientation
@@ -258,6 +271,8 @@ __device__ float MeshBlock::calc_trace(const Ray &r, TraceArgs trace_args) {
             int data_index = mem_start;
             if (beta_in_data) {
                 data_index += cell_index * 4;
+            } else if (emissivity_absorption_in_data) {
+                data_index += cell_index * 2;
             } else {
                 data_index += cell_index;
             }
@@ -274,8 +289,24 @@ __device__ float MeshBlock::calc_trace(const Ray &r, TraceArgs trace_args) {
                 float midpoint_s = s_current + 0.5 * dwell;
                 trace_weight *= calc_lookback_factor(midpoint_s, trace_args);
             }
-            trace += trace_weight * all_data[data_index]; 
-            trace = fmaxf(trace,0.0f);
+            if (trace_args.optically_thick) {
+                emissivity = all_data[data_index];
+                absorptivity = all_data[data_index + 1];
+                if (absorptivity == 0.0f) {
+                    // just emissivity
+                    trace += dwell * emissivity; 
+                } else {
+                     // emissivity with absorptivity
+                    tau = absorptivity * dwell;
+                    attenuation = expf(-tau);
+                    // update to specific intensity over ds assuming uniform emissivity and absorptivity
+                    // only works for homogeneous meshblocks and assumes the viewer orientation is mirrored such that ray tracing is done towards the camera not away
+                    trace = trace * attenuation + (emissivity / absorptivity) * (1-attenuation); 
+                    trace = fmaxf(trace,0.0f);
+                }
+            } else {
+                trace += trace_weight * all_data[data_index];
+            }            
             
             // update position of ray head
             s_current = s_next_intercept[axis]; // += dwell
@@ -327,6 +358,7 @@ __device__ MeshBlock::MeshBlock(MeshBlockInfo mb_info, float *data) {
     mb_size = mb_info.mb_size;
     dx = (xr - xl) / mb_dims;
     beta_in_data = mb_info.beta_in_data;
+    emissivity_absorption_in_data = mb_info.emissivity_absorption_in_data;
 }
 
 __device__ bool MeshBlock::calc_mb_intercept(const Ray &r, float &s_entry, float &s_exit) {
